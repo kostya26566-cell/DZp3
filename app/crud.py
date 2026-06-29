@@ -1,63 +1,114 @@
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, and_
-from typing import Optional, List
-from app.models import Advertisement
-from app.schemas import AdvertisementCreate, AdvertisementUpdate, AdvertisementSearchParams
+from sqlalchemy.orm import Session
+from app import models, schemas
+from typing import Optional
+from app.auth import get_password_hash
 
-class AdvertisementCRUD:
-    @staticmethod
-    async def create(db: AsyncSession, ad_data: AdvertisementCreate) -> Advertisement:
-        db_ad = Advertisement(**ad_data.model_dump())
-        db.add(db_ad)
-        await db.commit()
-        await db.refresh(db_ad)
-        return db_ad
 
-    @staticmethod
-    async def get(db: AsyncSession, ad_id: int) -> Optional[Advertisement]:
-        result = await db.execute(select(Advertisement).where(Advertisement.id == ad_id))
-        return result.scalar_one_or_none()
+def create_user(db: Session, user: schemas.UserCreate):
+    hashed_password = get_password_hash(user.password)
+    db_user = models.User(
+        username=user.username,
+        email=user.email,
+        password_hash=hashed_password,
+        role=user.role or "user"
+    )
+    db.add(db_user)
+    db.commit()
+    db.refresh(db_user)
+    return db_user
 
-    @staticmethod
-    async def update(db: AsyncSession, ad_id: int, ad_data: AdvertisementUpdate) -> Optional[Advertisement]:
-        db_ad = await AdvertisementCRUD.get(db, ad_id)
-        if not db_ad:
-            return None
-        
-        update_data = ad_data.model_dump(exclude_unset=True)
-        for field, value in update_data.items():
-            setattr(db_ad, field, value)
-        
-        await db.commit()
-        await db.refresh(db_ad)
-        return db_ad
 
-    @staticmethod
-    async def delete(db: AsyncSession, ad_id: int) -> bool:
-        db_ad = await AdvertisementCRUD.get(db, ad_id)
-        if not db_ad:
-            return False
-        
-        await db.delete(db_ad)
-        await db.commit()
-        return True
+def get_user(db: Session, user_id: int):
+    return db.query(models.User).filter(models.User.id == user_id).first()
 
-    @staticmethod
-    async def search(db: AsyncSession, params: AdvertisementSearchParams) -> List[Advertisement]:
-        query = select(Advertisement)
-        conditions = []
-        
-        if params.title:
-            conditions.append(Advertisement.title.ilike(f"%{params.title}%"))
-        if params.author:
-            conditions.append(Advertisement.author.ilike(f"%{params.author}%"))
-        if params.min_price is not None:
-            conditions.append(Advertisement.price >= params.min_price)
-        if params.max_price is not None:
-            conditions.append(Advertisement.price <= params.max_price)
-        
-        if conditions:
-            query = query.where(and_(*conditions))
-        
-        result = await db.execute(query.order_by(Advertisement.created_at.desc()))
-        return result.scalars().all()
+
+def get_user_by_username(db: Session, username: str):
+    return db.query(models.User).filter(models.User.username == username).first()
+
+
+def get_user_by_email(db: Session, email: str):
+    return db.query(models.User).filter(models.User.email == email).first()
+
+
+def update_user(db: Session, user_id: int, user_update: schemas.UserUpdate):
+    db_user = get_user(db, user_id)
+    if not db_user:
+        return None
+    
+    update_data = user_update.model_dump(exclude_unset=True)
+    if "password" in update_data:
+        update_data["password_hash"] = get_password_hash(update_data.pop("password"))
+    
+    for field, value in update_data.items():
+        setattr(db_user, field, value)
+    
+    db.commit()
+    db.refresh(db_user)
+    return db_user
+
+
+def delete_user(db: Session, user_id: int):
+    db_user = get_user(db, user_id)
+    if not db_user:
+        return False
+    
+    db.delete(db_user)
+    db.commit()
+    return True
+
+
+def create_advertisement(db: Session, advertisement: schemas.AdvertisementCreate, user_id: int):
+    db_advertisement = models.Advertisement(
+        **advertisement.model_dump(),
+        user_id=user_id
+    )
+    db.add(db_advertisement)
+    db.commit()
+    db.refresh(db_advertisement)
+    return db_advertisement
+
+
+def get_advertisement(db: Session, advertisement_id: int):
+    return db.query(models.Advertisement).filter(models.Advertisement.id == advertisement_id).first()
+
+
+def update_advertisement(db: Session, advertisement_id: int, advertisement_update: schemas.AdvertisementUpdate):
+    db_advertisement = get_advertisement(db, advertisement_id)
+    if not db_advertisement:
+        return None
+    
+    update_data = advertisement_update.model_dump(exclude_unset=True)
+    for field, value in update_data.items():
+        setattr(db_advertisement, field, value)
+    
+    db.commit()
+    db.refresh(db_advertisement)
+    return db_advertisement
+
+
+def delete_advertisement(db: Session, advertisement_id: int):
+    db_advertisement = get_advertisement(db, advertisement_id)
+    if not db_advertisement:
+        return False
+    
+    db.delete(db_advertisement)
+    db.commit()
+    return True
+
+
+def search_advertisements(db: Session, params: schemas.AdvertisementSearchParams):
+    query = db.query(models.Advertisement)
+    
+    if params.title:
+        query = query.filter(models.Advertisement.title.ilike(f"%{params.title}%"))
+    
+    if params.author:
+        query = query.join(models.User).filter(models.User.username.ilike(f"%{params.author}%"))
+    
+    if params.min_price is not None:
+        query = query.filter(models.Advertisement.price >= params.min_price)
+    
+    if params.max_price is not None:
+        query = query.filter(models.Advertisement.price <= params.max_price)
+    
+    return query.order_by(models.Advertisement.created_at.desc()).all()

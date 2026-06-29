@@ -1,41 +1,162 @@
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
-from contextlib import asynccontextmanager
-from app.database import engine, Base
-from app.routers import advertisements
-
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    yield
-    await engine.dispose()
-
-app = FastAPI(
-    title="Advertisement Service",
-    description="REST API сервис объявлений купли/продажи",
-    version="1.0.0",
-    lifespan=lifespan
+from fastapi import FastAPI, HTTPException, Depends, Query, status
+from sqlalchemy.orm import Session
+from typing import Optional
+from app import crud, schemas, models
+from app.database import engine, get_db
+from app.auth import create_access_token, verify_password
+from app.dependencies import (
+    get_current_user,
+    get_current_active_user,
+    check_owner_or_admin,
+    check_ad_owner_or_admin
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+models.Base.metadata.create_all(bind=engine)
 
-app.include_router(advertisements.router)
+app = FastAPI(title="Advertisement Service API", version="2.0.0")
 
-@app.get("/")
-async def root():
-    return {
-        "message": "Advertisement Service API",
-        "docs": "/docs",
-        "redoc": "/redoc"
-    }
 
-@app.get("/health")
-async def health_check():
-    return {"status": "healthy"}
+@app.post("/login", response_model=schemas.TokenResponse)
+def login(login_data: schemas.LoginRequest, db: Session = Depends(get_db)):
+    user = crud.get_user_by_username(db, login_data.username)
+    if not user or not verify_password(login_data.password, user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid username or password"
+        )
+    
+    access_token = create_access_token(data={"sub": str(user.id)})
+    return schemas.TokenResponse(access_token=access_token)
+
+
+@app.post("/user", response_model=schemas.UserResponse, status_code=status.HTTP_201_CREATED)
+def create_user(user: schemas.UserCreate, db: Session = Depends(get_db)):
+    if crud.get_user_by_username(db, user.username):
+        raise HTTPException(status_code=400, detail="Username already exists")
+    if crud.get_user_by_email(db, user.email):
+        raise HTTPException(status_code=400, detail="Email already exists")
+    return crud.create_user(db, user)
+
+
+@app.get("/user/{user_id}", response_model=schemas.UserResponse)
+def get_user(user_id: int, db: Session = Depends(get_db)):
+    user = crud.get_user(db, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    return user
+
+
+@app.patch("/user/{user_id}", response_model=schemas.UserResponse)
+def update_user(
+    user_id: int,
+    user_update: schemas.UserUpdate,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_active_user)
+):
+    if not check_owner_or_admin(current_user, user_id):
+        raise HTTPException(status_code=403, detail="Not enough permissions")
+    
+    user = crud.get_user(db, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    
+    if user_update.username and user_update.username != user.username:
+        if crud.get_user_by_username(db, user_update.username):
+            raise HTTPException(status_code=400, detail="Username already taken")
+    
+    if user_update.email and user_update.email != user.email:
+        if crud.get_user_by_email(db, user_update.email):
+            raise HTTPException(status_code=400, detail="Email already registered")
+    
+    if user_update.role and current_user.role != "admin":
+        raise HTTPException(status_code=403, detail="Only admin can change role")
+    
+    return crud.update_user(db, user_id, user_update)
+
+
+@app.delete("/user/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_user(
+    user_id: int,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_active_user)
+):
+    if not check_owner_or_admin(current_user, user_id):
+        raise HTTPException(status_code=403, detail="Not enough permissions")
+    
+    user = crud.get_user(db, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    
+    if current_user.id == user_id and current_user.role == "admin":
+        raise HTTPException(status_code=400, detail="Admin cannot delete own account")
+    
+    crud.delete_user(db, user_id)
+    return None
+
+
+@app.post("/advertisement", response_model=schemas.AdvertisementResponse, status_code=status.HTTP_201_CREATED)
+def create_advertisement(
+    advertisement: schemas.AdvertisementCreate,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_active_user)
+):
+    return crud.create_advertisement(db, advertisement, current_user.id)
+
+
+@app.get("/advertisement/{advertisement_id}", response_model=schemas.AdvertisementResponse)
+def get_advertisement(advertisement_id: int, db: Session = Depends(get_db)):
+    db_advertisement = crud.get_advertisement(db, advertisement_id)
+    if not db_advertisement:
+        raise HTTPException(status_code=404, detail="Advertisement not found")
+    return db_advertisement
+
+
+@app.patch("/advertisement/{advertisement_id}", response_model=schemas.AdvertisementResponse)
+def update_advertisement(
+    advertisement_id: int,
+    advertisement_update: schemas.AdvertisementUpdate,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_active_user)
+):
+    db_advertisement = crud.get_advertisement(db, advertisement_id)
+    if not db_advertisement:
+        raise HTTPException(status_code=404, detail="Advertisement not found")
+    
+    if not check_ad_owner_or_admin(current_user, db_advertisement):
+        raise HTTPException(status_code=403, detail="Not enough permissions")
+    
+    return crud.update_advertisement(db, advertisement_id, advertisement_update)
+
+
+@app.delete("/advertisement/{advertisement_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_advertisement(
+    advertisement_id: int,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_active_user)
+):
+    db_advertisement = crud.get_advertisement(db, advertisement_id)
+    if not db_advertisement:
+        raise HTTPException(status_code=404, detail="Advertisement not found")
+    
+    if not check_ad_owner_or_admin(current_user, db_advertisement):
+        raise HTTPException(status_code=403, detail="Not enough permissions")
+    
+    crud.delete_advertisement(db, advertisement_id)
+    return None
+
+
+@app.get("/advertisement", response_model=list[schemas.AdvertisementResponse])
+def search_advertisements(
+    title: Optional[str] = Query(None, description="Поиск по заголовку"),
+    author: Optional[str] = Query(None, description="Поиск по автору"),
+    min_price: Optional[float] = Query(None, gt=0, description="Минимальная цена"),
+    max_price: Optional[float] = Query(None, gt=0, description="Максимальная цена"),
+    db: Session = Depends(get_db)
+):
+    search_params = schemas.AdvertisementSearchParams(
+        title=title,
+        author=author,
+        min_price=min_price,
+        max_price=max_price
+    )
+    return crud.search_advertisements(db, search_params)
