@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app import crud
 from app.auth import decode_token
+from app.models import UserRole
 
 security = HTTPBearer()
 
@@ -37,12 +38,12 @@ def get_current_active_user(current_user = Depends(get_current_user)):
 
 
 def check_owner_or_admin(current_user, resource_user_id):
-    if current_user.role == "admin":
+    if current_user.role == UserRole.ADMIN.value:
         return True
     return current_user.id == resource_user_id
 
 
 def check_ad_owner_or_admin(current_user, advertisement):
-    if current_user.role == "admin":
+    if current_user.role == UserRole.ADMIN.value:
         return True
     return current_user.id == advertisement.user_id

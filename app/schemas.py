@@ -1,6 +1,7 @@
-from pydantic import BaseModel, Field, EmailStr
+from pydantic import BaseModel, Field, EmailStr, validator
 from datetime import datetime
 from typing import Optional
+from app.models import UserRole
 
 
 class UserCreate(BaseModel):
@@ -8,6 +9,12 @@ class UserCreate(BaseModel):
     email: EmailStr
     password: str = Field(..., min_length=6)
     role: Optional[str] = "user"
+    
+    @validator('role')
+    def validate_role(cls, v):
+        if v and v not in [UserRole.USER.value, UserRole.ADMIN.value]:
+            raise ValueError(f'Role must be "user" or "admin"')
+        return v
 
 
 class UserUpdate(BaseModel):
@@ -15,6 +22,12 @@ class UserUpdate(BaseModel):
     email: Optional[EmailStr] = None
     password: Optional[str] = Field(None, min_length=6)
     role: Optional[str] = None
+    
+    @validator('role')
+    def validate_role(cls, v):
+        if v and v not in [UserRole.USER.value, UserRole.ADMIN.value]:
+            raise ValueError(f'Role must be "user" or "admin"')
+        return v
 
 
 class UserResponse(BaseModel):
@@ -26,7 +39,6 @@ class UserResponse(BaseModel):
     
     class Config:
         from_attributes = True
-
 
 
 class LoginRequest(BaseModel):

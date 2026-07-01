@@ -10,6 +10,7 @@ from app.dependencies import (
     check_owner_or_admin,
     check_ad_owner_or_admin
 )
+from app.models import UserRole
 
 models.Base.metadata.create_all(bind=engine)
 
@@ -36,6 +37,15 @@ def create_user(user: schemas.UserCreate, db: Session = Depends(get_db)):
     if crud.get_user_by_email(db, user.email):
         raise HTTPException(status_code=400, detail="Email already exists")
     return crud.create_user(db, user)
+
+
+@app.get("/user", response_model=list[schemas.UserResponse])
+def get_all_users(
+    skip: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=1000),
+    db: Session = Depends(get_db)
+):
+    return crud.get_all_users(db, skip=skip, limit=limit)
 
 
 @app.get("/user/{user_id}", response_model=schemas.UserResponse)
@@ -68,7 +78,7 @@ def update_user(
         if crud.get_user_by_email(db, user_update.email):
             raise HTTPException(status_code=400, detail="Email already registered")
     
-    if user_update.role and current_user.role != "admin":
+    if user_update.role and current_user.role != UserRole.ADMIN.value:
         raise HTTPException(status_code=403, detail="Only admin can change role")
     
     return crud.update_user(db, user_id, user_update)
@@ -86,9 +96,6 @@ def delete_user(
     user = crud.get_user(db, user_id)
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
-    
-    if current_user.id == user_id and current_user.role == "admin":
-        raise HTTPException(status_code=400, detail="Admin cannot delete own account")
     
     crud.delete_user(db, user_id)
     return None
