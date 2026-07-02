@@ -43,13 +43,16 @@ def create_user(user: schemas.UserCreate, db: Session = Depends(get_db)):
 def get_all_users(
     skip: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=1000),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_active_user)
 ):
+    """Получение списка всех пользователей (только для авторизованных)"""
     return crud.get_all_users(db, skip=skip, limit=limit)
 
 
 @app.get("/user/{user_id}", response_model=schemas.UserResponse)
 def get_user(user_id: int, db: Session = Depends(get_db)):
+    """Получение пользователя по ID (доступно без авторизации)"""
     user = crud.get_user(db, user_id)
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
