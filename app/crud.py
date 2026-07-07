@@ -115,4 +115,4 @@ def search_advertisements(db: Session, params: schemas.AdvertisementSearchParams
     if params.max_price is not None:
         query = query.filter(models.Advertisement.price <= params.max_price)
     
-    return query.order_by(models.Advertisement.created_at.desc()).all()
+    return query.order_by(models.Advertisement.created_at.desc()).offset(params.skip).limit(params.limit).all()

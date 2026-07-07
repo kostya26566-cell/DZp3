@@ -32,10 +32,22 @@ def login(login_data: schemas.LoginRequest, db: Session = Depends(get_db)):
 
 @app.post("/user", response_model=schemas.UserResponse, status_code=status.HTTP_201_CREATED)
 def create_user(user: schemas.UserCreate, db: Session = Depends(get_db)):
+    if user.role == UserRole.ADMIN.value:
+        existing_admin = db.query(models.User).filter(
+            models.User.role == UserRole.ADMIN.value
+        ).first()
+        
+        if existing_admin:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only admin can create another admin. First admin must be created manually."
+            )
+    
     if crud.get_user_by_username(db, user.username):
         raise HTTPException(status_code=400, detail="Username already exists")
     if crud.get_user_by_email(db, user.email):
         raise HTTPException(status_code=400, detail="Email already exists")
+    
     return crud.create_user(db, user)
 
 
@@ -46,13 +58,16 @@ def get_all_users(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_active_user)
 ):
-    """Получение списка всех пользователей (только для авторизованных)"""
+    if current_user.role != UserRole.ADMIN.value:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin rights required"
+        )
     return crud.get_all_users(db, skip=skip, limit=limit)
 
 
 @app.get("/user/{user_id}", response_model=schemas.UserResponse)
 def get_user(user_id: int, db: Session = Depends(get_db)):
-    """Получение пользователя по ID (доступно без авторизации)"""
     user = crud.get_user(db, user_id)
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
@@ -66,8 +81,11 @@ def update_user(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_active_user)
 ):
-    if not check_owner_or_admin(current_user, user_id):
-        raise HTTPException(status_code=403, detail="Not enough permissions")
+    if current_user.id != user_id and current_user.role != UserRole.ADMIN.value:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not enough permissions"
+        )
     
     user = crud.get_user(db, user_id)
     if not user:
@@ -81,8 +99,17 @@ def update_user(
         if crud.get_user_by_email(db, user_update.email):
             raise HTTPException(status_code=400, detail="Email already registered")
     
-    if user_update.role and current_user.role != UserRole.ADMIN.value:
-        raise HTTPException(status_code=403, detail="Only admin can change role")
+    if user_update.role:
+        if current_user.role != UserRole.ADMIN.value:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only admin can change role"
+            )
+        if current_user.id == user_id and user_update.role != UserRole.ADMIN.value:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Admin cannot downgrade own role"
+            )
     
     return crud.update_user(db, user_id, user_update)
 
@@ -161,12 +188,16 @@ def search_advertisements(
     author: Optional[str] = Query(None, description="Поиск по автору"),
     min_price: Optional[float] = Query(None, gt=0, description="Минимальная цена"),
     max_price: Optional[float] = Query(None, gt=0, description="Максимальная цена"),
+    skip: int = Query(0, ge=0, description="Количество пропускаемых записей"),
+    limit: int = Query(20, ge=1, le=100, description="Максимальное количество записей"),
     db: Session = Depends(get_db)
 ):
     search_params = schemas.AdvertisementSearchParams(
         title=title,
         author=author,
         min_price=min_price,
-        max_price=max_price
+        max_price=max_price,
+        skip=skip,
+        limit=limit
     )
     return crud.search_advertisements(db, search_params)

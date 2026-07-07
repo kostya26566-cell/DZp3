@@ -80,3 +80,5 @@ class AdvertisementSearchParams(BaseModel):
     author: Optional[str] = None
     min_price: Optional[float] = Field(None, gt=0)
     max_price: Optional[float] = Field(None, gt=0)
+    skip: int = 0
+    limit: int = 20
